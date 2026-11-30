@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Twin Chinese-dragon contribution graph generator.
+"""Snakes-and-ladders contribution graph generator.
 
 Fetches a GitHub user's contribution calendar and emits an animated SVG in
-which two Chinese-style serpentine dragons -- a black dragon leading and a
-white dragon trailing half a loop behind on the same route -- fly a
-serpentine route across the contribution grid; every cell the LEAD dragon
-passes over "burns" (flashes ember orange) and fades to empty, in sync
-with the flight. Pure SMIL animation, so it works when embedded via
+which a green snake slithers across the contribution grid in a
+snakes-and-ladders board route, climbing ladder turns between rows;
+every contribution cell the snake reaches is eaten and fades to empty. Pure SMIL animation, so it works when embedded via
 <img> in a GitHub README.
 
 Data sources (first that succeeds wins):
@@ -14,11 +12,11 @@ Data sources (first that succeeds wins):
   2. Public fallback: github-contributions-api.jogruber.de (no token).
 
 Usage:
-    python generate_dragon.py --user LlvallVeiz --outdir dist
+    python generate_snake.py --user LlvallVeiz --outdir dist
 
 Outputs (in --outdir):
-    github-contribution-grid-dragon.svg        (light palette)
-    github-contribution-grid-dragon-dark.svg   (dark palette)
+    github-contribution-grid-snake.svg        (light palette)
+    github-contribution-grid-snake-dark.svg   (dark palette)
 
 Standard library only.
 """
@@ -124,7 +122,7 @@ def row_cy(r):
 # ---------------------------------------------------------------- fetching
 def _http_json(url, data=None, headers=None):
     req = urllib.request.Request(url, data=data, headers=headers or {})
-    req.add_header("User-Agent", "dragon-contribution-graph/1.0")
+    req.add_header("User-Agent", "snake-contribution-graph/1.0")
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -218,7 +216,7 @@ def fetch_calendar(user):
         try:
             return normalize_weeks(fetch_graphql(user, token)), "graphql"
         except Exception as exc:  # fall through to the public API
-            print("[dragon] GraphQL fetch failed (" + str(exc) + "); "
+            print("[snake] GraphQL fetch failed (" + str(exc) + "); "
                   "falling back to public API", file=sys.stderr)
     return normalize_weeks(fetch_fallback(user)), "public-api"
 
@@ -380,97 +378,18 @@ def burn_times(segs, samples, pass_ranges, duration, total_len):
     return burns
 
 
-# ------------------------------------------------------------------ dragon
-def head_inner(pal, scheme):
-    """Head-station artwork (facing +x), centred on the motion origin.
+# ------------------------------------------------------------------- snake
+SNAKE_BODY = ["#16a34a", "#22c55e", "#4ade80", "#86efac"]
+SNAKE_DARK = "#14532d"
+SNAKE_BELLY = "#dcfce7"
+LADDER_RAIL = "#b45309"
+LADDER_RUNG = "#f59e0b"
 
-    Only the head lives on this station: skull, antler horns, whiskers,
-    flowing mane, eye, breath plume (lead only), the front clawed leg
-    and the small dorsal fin behind the skull. The body is NOT drawn
-    here any more -- it is a chain of round stations (see BODY_STATIONS)
-    that bend along the flight path.
-    """
-    d = pal[scheme]
-    body = d["body"]
-    mane = d["mane"]
-    mane_stroke = d["mane_stroke"]
-    horn = d["horn"]
-    fin = d["fin"]
-    mane_stroke_attr = ""
-    if mane_stroke != "none":
-        mane_stroke_attr = f' stroke="{mane_stroke}" stroke-width="0.6"'
-    edge_attr = ""
-    if d["outline"] != "none":
-        edge_attr = f' stroke="{d["outline"]}" stroke-width="0.8"'
-    und = "2.4s" if scheme == "lead" else "2.9s"
-    shim = "2.8s" if scheme == "lead" else "3.4s"
-    breath = ""
-    if scheme == "lead":
-        breath = """
-        <!-- gold-white breath plume (lead dragon only) -->
-        <g transform="translate(13.2,-0.4)">
-          <animate attributeName="opacity" values="0.95;0.4;1;0.55;0.95" dur="0.5s" repeatCount="indefinite"/>
-          <g>
-            <animateTransform attributeName="transform" type="scale" values="1 1;0.82 0.88;1.06 1.04;0.9 0.94;1 1" dur="0.5s" repeatCount="indefinite"/>
-            <path d="M 0 -1.1 C 4.5 -2.8, 9 -2.8, 13.5 -1.2 C 10.8 -0.2, 10.8 0.4, 13.5 1.4 C 9 2.9, 4.5 2.6, 0 1.1 Z" fill="url(#plumeGrad)"/>
-            <path d="M 0 -0.55 C 3 -1.4, 6 -1.4, 8.5 -0.6 C 6.5 0, 6.5 0.2, 8.5 0.7 C 6 1.5, 3 1.3, 0 0.55 Z" fill="#fffbe6" opacity="0.95"/>
-          </g>
-        </g>"""
-    return f"""
-    <g>
-      <animateTransform attributeName="transform" type="rotate" values="-1.3 0 0; 1.3 0 0; -1.3 0 0" dur="{und}" repeatCount="indefinite"/>
-      <!-- dorsal fin behind the skull -->
-      <path d="M 7 -3.4 L 11 -9.5 L 15 -4.4 Z" fill="{fin}"/>
-      <!-- front clawed leg -->
-      <path d="M 11 2.8 C 13.6 5.2, 14.4 8.2, 13.6 11.4 L 10.8 10.8 C 11.6 8, 11.2 5.6, 9.8 3.8 Z" fill="{body}"{edge_attr}/>
-      <path d="M 11 11.2 L 9.6 13 M 12.4 11.5 L 11.6 13.6 M 13.8 11.3 L 13.6 13.6" fill="none" stroke="{horn}" stroke-width="0.9" stroke-linecap="round"/>
-      <!-- head -->
-      <g transform="translate(22,-3)">
-        <!-- flowing mane -->
-        <g fill="{mane}"{mane_stroke_attr}>
-          <animate attributeName="opacity" values="0.72;1;0.72" dur="{shim}" repeatCount="indefinite"/>
-          <path d="M -2 -6.5 C -8 -10, -14 -11, -20 -10 C -14 -7.5, -8.5 -5.8, -3 -4.6 Z"/>
-          <path d="M -3.5 -2.5 C -9.5 -4.5, -15.5 -4, -20.5 -1 C -15 -0.6, -9.5 -0.2, -4 0.6 Z"/>
-          <path d="M -2.5 2 C -7.5 4, -11.5 6.8, -13.5 10.5 C -9.8 8.6, -6 6.2, -3.2 3.8 Z"/>
-        </g>
-        <!-- antler horns -->
-        <g fill="none" stroke="{horn}" stroke-width="1.7" stroke-linecap="round">
-          <path d="M -1 -5.5 C -3.5 -8.5, -6.5 -11, -10.5 -12.5 M -5 -9.2 C -6.8 -10.8, -9 -11.6, -11.2 -11.8 M -3.4 -7.6 C -4.2 -9.6, -5.6 -11, -7.4 -11.9"/>
-          <g transform="translate(-3.5,1.4) scale(0.78)" opacity="0.6">
-            <path d="M -1 -5.5 C -3.5 -8.5, -6.5 -11, -10.5 -12.5 M -5 -9.2 C -6.8 -10.8, -9 -11.6, -11.2 -11.8 M -3.4 -7.6 C -4.2 -9.6, -5.6 -11, -7.4 -11.9"/>
-          </g>
-        </g>
-        <!-- skull -->
-        <path d="M -5 -4.5 C -1 -7.2, 4.5 -7.4, 8 -5.6 C 10.8 -4.2, 12.6 -2.4, 13 -0.6 C 10.6 0.4, 9.2 1.2, 7.8 2.8 C 5.2 4.6, 0.6 5, -2.6 3.8 C -5 2.6, -6.2 0.2, -5.8 -2 C -5.6 -3, -5.4 -3.8, -5 -4.5 Z" fill="{body}"{edge_attr}/>
-        <path d="M 2.5 3 C 5.5 3.6, 8.6 3, 11.6 1.2" fill="none" stroke="{fin}" stroke-width="0.7" opacity="0.8"/>
-        <circle cx="11" cy="-2.6" r="0.85" fill="{fin}"/>
-        <!-- eye -->
-        <circle cx="6.2" cy="-3.2" r="1.6" fill="#fbbf24">
-          <animate attributeName="opacity" values="1;0.45;1" dur="1.7s" repeatCount="indefinite"/>
-        </circle>
-        <!-- whiskers -->
-        <path d="M 12.2 -0.8 C 16 1.2, 17.4 4.6, 15.8 8.2 M 12.6 1 C 15.4 3.8, 15.8 6.8, 13.8 9.8" fill="none" stroke="{mane}" stroke-width="0.9" stroke-linecap="round"/>{breath}
-      </g>
-    </g>"""
-
-
-# ------------------------------------------------------- segmented body
-# v3.1 smoothness rework: the dragon is a CHAIN of stations riding the
-# same flight path, each with a negative `begin` offset equal to its
-# arc-length distance behind the head -- the same trick that parks the
-# white dragon half a loop behind the black one. The body therefore
-# bends through the U-turns segment by segment (like the old snake)
-# instead of sliding around them as one rigid drawing. Round stations
-# need no orientation; the finned stations, rear legs and tail tuft
-# carry the discrete facing flip with the SAME delayed begin, so each
-# part flips when IT reaches the turn.
 BODY_STATIONS = [  # (px behind head origin, radius)
-    (2.0, 4.1), (8.0, 4.4), (14.0, 4.55), (20.0, 4.5), (26.0, 4.3),
-    (32.0, 4.0), (38.0, 3.6), (43.5, 3.1), (48.5, 2.55), (53.5, 2.0),
+    (4.0, 4.4), (10.0, 4.7), (16.0, 4.8), (22.0, 4.6), (28.0, 4.3),
+    (34.0, 3.9), (40.0, 3.4), (46.0, 2.8), (52.0, 2.2), (58.0, 1.6),
 ]
-FIN_STATIONS = {14.0, 32.0, 48.5}
-LEG_STATION = 32.0
-TAIL_DIST = 58.0
+TAIL_DIST = 64.0
 
 
 def _station_wrap(duration, total_len, path_d, flip_values, flip_key_times,
@@ -490,74 +409,72 @@ def _station_wrap(duration, total_len, path_d, flip_values, flip_key_times,
   </g>"""
 
 
-def _body_station_inner(pal, scheme, dist, r):
-    d = pal[scheme]
-    stroke = ""
-    if d["outline"] != "none":
-        stroke = f' stroke="{d["outline"]}" stroke-width="0.7"'
-    parts = [f'      <circle cx="0" cy="0" r="{r}" fill="{d["body"]}"{stroke}/>']
-    parts.append(f'      <circle cx="0" cy="1.6" r="{r * 0.5:.2f}" fill="{d["belly"]}"/>')
-    if dist in FIN_STATIONS:
-        parts.append(
-            f'      <path d="M {-0.42 * r - 1:.1f} {-r + 0.8:.1f} '
-            f'L 0 {-r - 4.6:.1f} L {0.42 * r + 1:.1f} {-r + 0.8:.1f} Z" '
-            f'fill="{d["fin"]}"/>')
-    if dist == LEG_STATION:
-        edge_attr = ""
-        if d["outline"] != "none":
-            edge_attr = f' stroke="{d["outline"]}" stroke-width="0.8"'
-        parts.append(
-            '      <g transform="translate(33,0)">'
-            f'<path d="M -34 -2.5 C -32 -0.2, -31.6 2.6, -32.4 5.6 '
-            f'L -35.2 5 C -34.4 2.2, -34.8 -0.4, -36.2 -2 Z" '
-            f'fill="{d["body"]}"{edge_attr}/>'
-            f'<path d="M -35 5.3 L -36.4 7.2 M -33.6 5.6 L -34.2 7.8 '
-            f'M -32.3 5.4 L -32.2 7.6" fill="none" stroke="{d["horn"]}" '
-            'stroke-width="0.9" stroke-linecap="round"/></g>')
-    return "\n".join(parts)
+def _body_station_inner(dist, r):
+    color = SNAKE_BODY[int(dist // 12) % len(SNAKE_BODY)]
+    return (f'      <circle cx="0" cy="0" r="{r}" fill="{color}" '
+            f'stroke="{SNAKE_DARK}" stroke-width="0.7"/>'
+            f'      <circle cx="0" cy="{r * 0.38:.2f}" r="{r * 0.42:.2f}" '
+            f'fill="{SNAKE_BELLY}" opacity="0.55"/>')
 
 
-def _tail_inner(pal, scheme):
-    d = pal[scheme]
-    return ('      <g transform="translate(54.5,0)">'
-            '<path d="M -52 2 C -57 -1.5, -59.5 -5, -59 -9.5 '
-            'C -55.8 -6.2, -54.6 -3.4, -55 -0.2 C -53.2 -1.8, -51.4 -2, '
-            '-49.8 -1 C -51.4 0.6, -51.8 2.4, -51 4.6 C -53 3.9, '
-            f'-53.6 3.2, -52 2 Z" fill="{d["fin"]}" opacity="0.95"/></g>')
+def _tail_inner():
+    return ('      <path d="M 2 0 L -9 -2.2 L -7 0 L -9 2.2 Z" '
+            f'fill="{SNAKE_BODY[-1]}" stroke="{SNAKE_DARK}" stroke-width="0.6"/>')
 
 
-def dragon_chain(pal, scheme, duration, total_len, path_d, flip_values,
-                 flip_key_times, base_begin=0.0):
-    """A whole dragon: tail, body stations (tail-most first), head last.
+def _head_inner():
+    return f"""
+      <g>
+        <animateTransform attributeName="transform" type="rotate" values="-2 0 0; 2 0 0; -2 0 0" dur="1.8s" repeatCount="indefinite"/>
+        <ellipse cx="4" cy="0" rx="9" ry="5.4" fill="{SNAKE_BODY[1]}" stroke="{SNAKE_DARK}" stroke-width="0.8"/>
+        <ellipse cx="7" cy="1.8" rx="5.2" ry="2.2" fill="{SNAKE_BELLY}" opacity="0.65"/>
+        <circle cx="8.5" cy="-2.2" r="1.35" fill="#052e16"/>
+        <circle cx="8.9" cy="-2.6" r="0.45" fill="#ffffff"/>
+        <path d="M 12.5 0.6 L 18 0.6 M 18 0.6 L 20.5 -1.4 M 18 0.6 L 20.5 2.6" fill="none" stroke="#ef4444" stroke-width="1.1" stroke-linecap="round">
+          <animate attributeName="opacity" values="0;1;0;1;0" dur="1.6s" repeatCount="indefinite"/>
+        </path>
+      </g>"""
 
-    The head station rides at base_begin (0 for the lead, -D/2 for the
-    trailing dragon); every other station is offset further back by its
-    arc-length distance behind the head.
-    """
+
+def snake_chain(duration, total_len, path_d, flip_values, flip_key_times):
     parts = [_station_wrap(duration, total_len, path_d, flip_values,
-                           flip_key_times, base_begin, TAIL_DIST,
-                           _tail_inner(pal, scheme))]
+                           flip_key_times, 0.0, TAIL_DIST, _tail_inner())]
     for dist, r in reversed(BODY_STATIONS):
         parts.append(_station_wrap(duration, total_len, path_d,
-                                   flip_values, flip_key_times, base_begin,
-                                   dist,
-                                   _body_station_inner(pal, scheme, dist, r)))
+                                   flip_values, flip_key_times, 0.0,
+                                   dist, _body_station_inner(dist, r)))
     parts.append(_station_wrap(duration, total_len, path_d, flip_values,
-                               flip_key_times, base_begin, 0.0,
-                               head_inner(pal, scheme)))
+                               flip_key_times, 0.0, 0.0, _head_inner()))
     return "\n".join(parts)
 
+
+def ladder_art():
+    """Decorative ladders at the row turns, like a snakes-and-ladders board."""
+    parts = []
+    for r in range(ROWS - 1):
+        y1 = row_cy(r)
+        y2 = row_cy(r + 1)
+        x = PASS_XE + 10 if r % 2 == 0 else PASS_XS - 10
+        lean = 7 if r % 2 == 0 else -7
+        parts.append(
+            f'<g opacity="0.9" stroke-linecap="round">'
+            f'<path d="M {x - 4} {y1} L {x - 4 + lean} {y2}" stroke="{LADDER_RAIL}" stroke-width="2"/>'
+            f'<path d="M {x + 4} {y1} L {x + 4 + lean} {y2}" stroke="{LADDER_RAIL}" stroke-width="2"/>'
+            f'<path d="M {x - 4 + lean * 0.33:.1f} {y1 + (y2 - y1) * 0.33:.1f} L {x + 4 + lean * 0.33:.1f} {y1 + (y2 - y1) * 0.33:.1f}" stroke="{LADDER_RUNG}" stroke-width="1.6"/>'
+            f'<path d="M {x - 4 + lean * 0.66:.1f} {y1 + (y2 - y1) * 0.66:.1f} L {x + 4 + lean * 0.66:.1f} {y1 + (y2 - y1) * 0.66:.1f}" stroke="{LADDER_RUNG}" stroke-width="1.6"/>'
+            f'</g>')
+    return "\n".join(parts)
 
 
 # -------------------------------------------------------------------- svg
 def _burn_animate(level_color, empty_color, t_burn, duration):
-    """Fill animation: hold level colour, flash flame, fade to empty."""
+    """Fill animation: hold level colour, flash when eaten, fade to empty."""
     marks = [
         (0.0, level_color),
         (t_burn - 0.05, level_color),
-        (t_burn + 0.10, FLAME_BRIGHT),
-        (t_burn + 0.45, FLAME_EMBER),
-        (t_burn + 0.80, FLAME_DARK),
+        (t_burn + 0.10, "#d3f8db"),
+        (t_burn + 0.45, "#39d353"),
+        (t_burn + 0.80, "#0e4429"),
         (t_burn + 1.30, empty_color),
         (duration, empty_color),
     ]
@@ -588,15 +505,8 @@ def build_svg(weeks, pal, duration, total_len, path_d, flip_values,
     parts.append(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SVG_W} {SVG_H}" '
         f'width="{SVG_W}" height="{SVG_H}" role="img">')
-    parts.append("<title>Contribution graph with two Chinese dragons</title>")
-    parts.append("""<defs>
-    <linearGradient id="plumeGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#fffbe6"/>
-      <stop offset="0.4" stop-color="#ffe08a"/>
-      <stop offset="0.75" stop-color="#f5b921"/>
-      <stop offset="1" stop-color="#f5b921" stop-opacity="0"/>
-    </linearGradient>
-  </defs>""")
+    parts.append("<title>Contribution graph with a snakes-and-ladders snake</title>")
+    parts.append("<defs></defs>")
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     prev_month = None
@@ -629,11 +539,9 @@ def build_svg(weeks, pal, duration, total_len, path_d, flip_values,
             parts.append(
                 f'<rect x="{x}" y="{y}" width="{CELL}" height="{CELL}" '
                 f'rx="2" fill="{color}">{title}{anim}</rect>')
-    parts.append(dragon_chain(pal, "follow", duration, total_len, path_d,
-                              flip_values, flip_key_times,
-                              base_begin=-duration / 2))
-    parts.append(dragon_chain(pal, "lead", duration, total_len, path_d,
-                              flip_values, flip_key_times))
+    parts.append(ladder_art())
+    parts.append(snake_chain(duration, total_len, path_d,
+                             flip_values, flip_key_times))
     parts.append("</svg>")
     return "\n".join(parts)
 
@@ -647,7 +555,7 @@ def main():
 
     weeks, source = fetch_calendar(args.user)
     total_contrib = sum(cell[1] for week in weeks for cell in week)
-    print(f"[dragon] user={args.user} source={source} "
+    print(f"[snake] user={args.user} source={source} "
           f"contributions(last ~53 weeks)={total_contrib}")
 
     pts, pass_ranges = build_route()
@@ -659,13 +567,13 @@ def main():
         f"{s[3][0]:.1f} {s[3][1]:.1f}" for s in segs)
     flip_values, flip_key_times = flip_timeline(segs, samples, total_len)
     burns = burn_times(segs, samples, pass_ranges, duration, total_len)
-    print(f"[dragon] path={total_len:.0f}px duration={duration:.1f}s "
+    print(f"[snake] path={total_len:.0f}px duration={duration:.1f}s "
           f"burning cells={len(burns)}")
 
     os.makedirs(args.outdir, exist_ok=True)
     outputs = {
-        "github-contribution-grid-dragon.svg": PALETTES["light"],
-        "github-contribution-grid-dragon-dark.svg": PALETTES["dark"],
+        "github-contribution-grid-snake.svg": PALETTES["light"],
+        "github-contribution-grid-snake-dark.svg": PALETTES["dark"],
     }
     for name, pal in outputs.items():
         svg = build_svg(weeks, pal, duration, total_len, path_d,
@@ -673,7 +581,7 @@ def main():
         path = os.path.join(args.outdir, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(svg)
-        print(f"[dragon] wrote {path} ({len(svg)} bytes)")
+        print(f"[snake] wrote {path} ({len(svg)} bytes)")
 
 
 if __name__ == "__main__":
