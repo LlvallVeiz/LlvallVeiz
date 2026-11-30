@@ -135,13 +135,13 @@
 
 </div>
 
-## 🐉 Contribution Dragon
+## 🐍 Contribution Snake & Ladders
 
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LlvallVeiz/LlvallVeiz/output/github-contribution-grid-dragon-dark.svg">
-  <img alt="A dragon flying across my contribution graph" src="https://raw.githubusercontent.com/LlvallVeiz/LlvallVeiz/output/github-contribution-grid-dragon.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LlvallVeiz/LlvallVeiz/output/github-contribution-grid-snake-dark.svg">
+  <img alt="A snake slithering across my contribution graph" src="https://raw.githubusercontent.com/LlvallVeiz/LlvallVeiz/output/github-contribution-grid-snake.svg">
 </picture>
 
 </div>
