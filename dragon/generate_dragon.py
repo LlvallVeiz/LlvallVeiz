@@ -221,186 +221,99 @@ def fetch_calendar(user):
     return normalize_weeks(fetch_fallback(user)), "public-api"
 
 
-# ------------------------------------------------------------- flight path
-def build_route():
-    """Waypoints (x, y, facing) for the closed flight loop.
+# ---------------------------------------------------------- precise route
+START_X = GRID_X0 - 22
+RETURN_X = GRID_X0 - 22
+SPEED = 360.0
 
-    Serpentine passes across the 7 day-rows (alternating direction),
-    U-turns at the sides, then a return flight across the top lane back
-    to the start point. Returns (loop_points, pass_wp_ranges) where
-    pass_wp_ranges[row] = (first_wp_index, last_wp_index) inclusive.
+
+def cell_cx(c):
+    return GRID_X0 + c * PITCH + CELL / 2
+
+
+def build_precise_route():
+    """Return (path_d, total_len, eat_times, flip_values, flip_key_times).
+
+    The snake visits every cell centre in boustrophedon order, like a
+    snakes-and-ladders board: row 0 left-to-right, row 1 right-to-left,
+    and so on. Eat times are computed from exact arc length to each
+    centre, so the head reaches a contribution cell at the same moment
+    that cell flashes and empties.
     """
-    pts = []
-    pass_ranges = {}
+    points = [(START_X, row_cy(0))]
+    eat_len = {}
+    length = 0.0
+    prev = points[0]
+    flip_marks = [(0.0, 1)]
 
-    def add(x, y, f):
-        pts.append((float(x), float(y), f))
+    def add_point(x, y):
+        nonlocal length, prev
+        length += ((x - prev[0]) ** 2 + (y - prev[1]) ** 2) ** 0.5
+        points.append((x, y))
+        prev = (x, y)
+        return length
 
     for r in range(ROWS):
-        cy = row_cy(r)
-        d = 1 if r % 2 == 0 else -1
-        xa, xb = (PASS_XS, PASS_XE) if d == 1 else (PASS_XE, PASS_XS)
-        start_idx = len(pts) - (1 if r > 0 else 0)
-        n = 26
-        for i in range(n + 1):
-            if r > 0 and i == 0:
-                continue  # already added as the U-turn's last point
-            x = xa + (xb - xa) * i / n
-            y = cy + BOB_AMP * math.sin(2 * math.pi * (x - PASS_XS) / BOB_WL)
-            add(x, y, d)
-        pass_ranges[r] = (start_idx, len(pts) - 1)
+        cols = range(WEEKS) if r % 2 == 0 else range(WEEKS - 1, -1, -1)
+        if r > 0:
+            flip_marks.append((length, 1 if r % 2 == 0 else -1))
+        for c in cols:
+            eat_len[(c, r)] = add_point(cell_cx(c), row_cy(r))
         if r < ROWS - 1:
-            cy2 = row_cy(r + 1)
-            midy = (cy + cy2) / 2
-            ry = (cy2 - cy) / 2
-            rx = 20
-            steps = 12
-            for k in range(1, steps + 1):
-                phi = -math.pi / 2 + math.pi * k / steps
-                x = xb + d * rx * math.cos(phi)
-                y = midy + ry * math.sin(phi)
-                add(x, y, d if phi < 0 else -d)
-    # Return leg: up the right side, across the top lane, down the left.
-    cy6, cy0 = row_cy(ROWS - 1), row_cy(0)
-    add(PASS_XE + 4, cy6 - 26, 1)
-    add(PASS_XE - 6, TOP_LANE_Y + 14, 1)
-    n = 24
-    for i in range(1, n + 1):
-        x = PASS_XE - (PASS_XE - PASS_XS) * i / n
-        y = TOP_LANE_Y + 1.6 * math.sin(2 * math.pi * (x - PASS_XS) / 260.0)
-        add(x, y, -1)
-    add(PASS_XS - 4, cy0 - 20, -1)
-    add(PASS_XS, cy0, -1)  # coincides with pts[0]; dropped as loop duplicate
-    return pts[:-1], pass_ranges
+            end_c = WEEKS - 1 if r % 2 == 0 else 0
+            add_point(cell_cx(end_c), row_cy(r + 1))
+    # Return up the left side, outside the grid, back to the start.
+    flip_marks.append((length, -1))
+    add_point(RETURN_X, row_cy(ROWS - 1))
+    add_point(RETURN_X, row_cy(0))
+    add_point(START_X, row_cy(0))
 
+    total = length
+    duration = min(max(total / SPEED, 14.0), 22.0)
+    eat_times = {k: v / total * duration for k, v in eat_len.items()}
 
-def catmull_segments(pts):
-    """Closed-loop Catmull-Rom -> cubic Bezier segments.
+    # Rounded path through the exact points.
+    path = [f"M {points[0][0]:.1f} {points[0][1]:.1f}"]
+    for (x, y) in points[1:]:
+        path.append(f"L {x:.1f} {y:.1f}")
+    path_d = " ".join(path)
 
-    Each segment is (p0, c1, c2, p1, facing); segment i starts at pts[i].
-    """
-    n = len(pts)
-    segs = []
-    for i in range(n):
-        p0 = pts[i]
-        p1 = pts[(i + 1) % n]
-        pm = pts[(i - 1) % n]
-        p2 = pts[(i + 2) % n]
-        c1 = (p0[0] + (p1[0] - pm[0]) / 6.0, p0[1] + (p1[1] - pm[1]) / 6.0)
-        c2 = (p1[0] - (p2[0] - p0[0]) / 6.0, p1[1] - (p2[1] - p0[1]) / 6.0)
-        segs.append((p0, c1, c2, p1, p0[2]))
-    return segs
-
-
-def _cubic(p0, c1, c2, p1, t):
-    mt = 1 - t
-    x = (mt**3 * p0[0] + 3 * mt * mt * t * c1[0]
-         + 3 * mt * t * t * c2[0] + t**3 * p1[0])
-    y = (mt**3 * p0[1] + 3 * mt * mt * t * c1[1]
-         + 3 * mt * t * t * c2[1] + t**3 * p1[1])
-    return x, y
-
-
-def sample_route(segs, per_seg=24):
-    """Sample every segment; returns (samples, total_length).
-
-    samples: list of (x, y, cumlen, seg_index), starting at cumlen 0.
-    """
-    samples = []
-    total = 0.0
-    prev = None
-    for si, (p0, c1, c2, p1, _f) in enumerate(segs):
-        for k in range(per_seg + 1):
-            if si > 0 and k == 0:
-                continue
-            x, y = _cubic(p0, c1, c2, p1, k / per_seg)
-            if prev is not None:
-                total += math.hypot(x - prev[0], y - prev[1])
-            samples.append((x, y, total, si))
-            prev = (x, y)
-    x0, y0 = samples[0][0], samples[0][1]
-    total += math.hypot(x0 - prev[0], y0 - prev[1])
-    return samples, total
-
-
-def flip_timeline(segs, samples, total):
-    """(values, keyTimes) for the discrete horizontal-flip animation."""
-    seg_start_len = {}
-    for (_x, _y, cum, si) in samples:
-        seg_start_len.setdefault(si, cum)
-    values = []
-    key_times = []
+    flip_values = []
+    flip_key_times = []
     current = None
-    for si, seg in enumerate(segs):
-        facing = seg[4]
+    for at_len, facing in flip_marks:
         if facing != current:
-            values.append("1 1" if facing == 1 else "-1 1")
-            key_times.append(seg_start_len.get(si, 0.0) / total)
+            flip_values.append("1 1" if facing == 1 else "-1 1")
+            flip_key_times.append(at_len / total)
             current = facing
-    values.append(values[0])
-    key_times.append(1.0)
-    return values, key_times
-
-
-def burn_times(segs, samples, pass_ranges, duration, total_len):
-    """Map (col, row) -> seconds when the dragon's head reaches the cell."""
-    tf = duration / total_len  # seconds per px (paced motion)
-    burns = {}
-    for r in range(ROWS):
-        wp0, wp1 = pass_ranges[r]
-        leg = [s for s in samples if wp0 <= s[3] < wp1]
-        if not leg:
-            continue
-        d = 1 if r % 2 == 0 else -1
-        for c in range(WEEKS):
-            cx = GRID_X0 + c * PITCH + CELL / 2
-            prev = None
-            hit = None
-            for s in leg:
-                hx = s[0] + HEAD * segs[s[3]][4]
-                if prev is not None:
-                    phx = prev[0] + HEAD * segs[prev[3]][4]
-                    if (d == 1 and phx < cx <= hx) or \
-                       (d == -1 and phx > cx >= hx):
-                        span = (hx - phx) or 1e-9
-                        frac = (cx - phx) / span
-                        hit = (prev[2] + frac * (s[2] - prev[2])) * tf
-                        break
-                prev = s
-            if hit is None:  # fallback: proportional across the leg window
-                t_start = leg[0][2] * tf
-                t_end = leg[-1][2] * tf
-                frac = (cx - GRID_X0) / GRID_W
-                if d == -1:
-                    frac = 1 - frac
-                hit = t_start + frac * (t_end - t_start)
-            burns[(c, r)] = min(max(hit, 0.0), duration)
-    return burns
+    flip_values.append(flip_values[0])
+    flip_key_times.append(1.0)
+    return path_d, total, duration, eat_times, flip_values, flip_key_times
 
 
 # ------------------------------------------------------------------- snake
-SNAKE_BODY = ["#16a34a", "#22c55e", "#4ade80", "#86efac"]
-SNAKE_DARK = "#14532d"
+SNAKE_BODY = ["#15803d", "#16a34a", "#22c55e", "#4ade80", "#86efac"]
+SNAKE_DARK = "#052e16"
 SNAKE_BELLY = "#dcfce7"
 LADDER_RAIL = "#b45309"
-LADDER_RUNG = "#f59e0b"
+LADDER_RUNG = "#fbbf24"
 
 BODY_STATIONS = [  # (px behind head origin, radius)
-    (4.0, 4.4), (10.0, 4.7), (16.0, 4.8), (22.0, 4.6), (28.0, 4.3),
-    (34.0, 3.9), (40.0, 3.4), (46.0, 2.8), (52.0, 2.2), (58.0, 1.6),
+    (6.0, 5.0), (12.0, 5.3), (18.0, 5.4), (24.0, 5.3), (30.0, 5.1),
+    (36.0, 4.8), (42.0, 4.5), (48.0, 4.1), (54.0, 3.7), (60.0, 3.2),
+    (66.0, 2.7), (72.0, 2.2), (78.0, 1.7),
 ]
-TAIL_DIST = 64.0
+TAIL_DIST = 84.0
 
 
 def _station_wrap(duration, total_len, path_d, flip_values, flip_key_times,
-                  base_begin, dist, inner):
-    """One station riding the path `dist` px behind the head station."""
+                  dist, inner):
     off = dist * duration / total_len
-    begin = f"{base_begin - off:.3f}s"
+    begin = f"{-off:.3f}s"
     kt = ";".join(f"{v:.4f}" for v in flip_key_times)
     vals = ";".join(flip_values)
     return f"""
-  <g transform="translate({PASS_XS},{row_cy(0):.0f})">
+  <g transform="translate({START_X},{row_cy(0):.0f})">
     <animateMotion begin="{begin}" dur="{duration:.2f}s" repeatCount="indefinite" path="{path_d}"/>
     <g>
       <animateTransform attributeName="transform" type="scale" calcMode="discrete" values="{vals}" keyTimes="{kt}" begin="{begin}" dur="{duration:.2f}s" repeatCount="indefinite"/>
@@ -410,72 +323,75 @@ def _station_wrap(duration, total_len, path_d, flip_values, flip_key_times,
 
 
 def _body_station_inner(dist, r):
-    color = SNAKE_BODY[int(dist // 12) % len(SNAKE_BODY)]
+    color = SNAKE_BODY[int(dist // 16) % len(SNAKE_BODY)]
     return (f'      <circle cx="0" cy="0" r="{r}" fill="{color}" '
-            f'stroke="{SNAKE_DARK}" stroke-width="0.7"/>'
-            f'      <circle cx="0" cy="{r * 0.38:.2f}" r="{r * 0.42:.2f}" '
-            f'fill="{SNAKE_BELLY}" opacity="0.55"/>')
+            f'stroke="{SNAKE_DARK}" stroke-width="0.8"/>'
+            f'<circle cx="-{r * 0.25:.2f}" cy="{r * 0.34:.2f}" '
+            f'r="{r * 0.38:.2f}" fill="{SNAKE_BELLY}" opacity="0.5"/>')
 
 
 def _tail_inner():
-    return ('      <path d="M 2 0 L -9 -2.2 L -7 0 L -9 2.2 Z" '
-            f'fill="{SNAKE_BODY[-1]}" stroke="{SNAKE_DARK}" stroke-width="0.6"/>')
+    return ('      <path d="M 3 0 L -11 -2.6 L -8.5 0 L -11 2.6 Z" '
+            f'fill="{SNAKE_BODY[-1]}" stroke="{SNAKE_DARK}" stroke-width="0.7"/>')
 
 
 def _head_inner():
     return f"""
       <g>
-        <animateTransform attributeName="transform" type="rotate" values="-2 0 0; 2 0 0; -2 0 0" dur="1.8s" repeatCount="indefinite"/>
-        <ellipse cx="4" cy="0" rx="9" ry="5.4" fill="{SNAKE_BODY[1]}" stroke="{SNAKE_DARK}" stroke-width="0.8"/>
-        <ellipse cx="7" cy="1.8" rx="5.2" ry="2.2" fill="{SNAKE_BELLY}" opacity="0.65"/>
-        <circle cx="8.5" cy="-2.2" r="1.35" fill="#052e16"/>
-        <circle cx="8.9" cy="-2.6" r="0.45" fill="#ffffff"/>
-        <path d="M 12.5 0.6 L 18 0.6 M 18 0.6 L 20.5 -1.4 M 18 0.6 L 20.5 2.6" fill="none" stroke="#ef4444" stroke-width="1.1" stroke-linecap="round">
-          <animate attributeName="opacity" values="0;1;0;1;0" dur="1.6s" repeatCount="indefinite"/>
+        <ellipse cx="0" cy="0" rx="11" ry="6.4" fill="{SNAKE_BODY[2]}" stroke="{SNAKE_DARK}" stroke-width="0.9"/>
+        <ellipse cx="3" cy="2.2" rx="6.4" ry="2.5" fill="{SNAKE_BELLY}" opacity="0.65"/>
+        <circle cx="5" cy="-2.6" r="1.55" fill="#052e16"/>
+        <circle cx="5.5" cy="-3.1" r="0.5" fill="#ffffff"/>
+        <path d="M 10.5 0.8 L 17 0.8 M 17 0.8 L 20 -1.6 M 17 0.8 L 20 3.2" fill="none" stroke="#ef4444" stroke-width="1.2" stroke-linecap="round">
+          <animate attributeName="opacity" values="0;1;0;1;0" dur="1.5s" repeatCount="indefinite"/>
         </path>
       </g>"""
 
 
 def snake_chain(duration, total_len, path_d, flip_values, flip_key_times):
     parts = [_station_wrap(duration, total_len, path_d, flip_values,
-                           flip_key_times, 0.0, TAIL_DIST, _tail_inner())]
+                           flip_key_times, TAIL_DIST, _tail_inner())]
     for dist, r in reversed(BODY_STATIONS):
         parts.append(_station_wrap(duration, total_len, path_d,
-                                   flip_values, flip_key_times, 0.0,
-                                   dist, _body_station_inner(dist, r)))
+                                   flip_values, flip_key_times, dist,
+                                   _body_station_inner(dist, r)))
     parts.append(_station_wrap(duration, total_len, path_d, flip_values,
-                               flip_key_times, 0.0, 0.0, _head_inner()))
+                               flip_key_times, 0.0, _head_inner()))
     return "\n".join(parts)
 
 
 def ladder_art():
-    """Decorative ladders at the row turns, like a snakes-and-ladders board."""
+    """Ladders aligned to grid columns and row centres."""
+    ladders = [  # (column, bottom row, top row)
+        (7, 6, 3), (19, 5, 2), (31, 6, 4), (43, 4, 1), (48, 6, 2),
+    ]
     parts = []
-    for r in range(ROWS - 1):
-        y1 = row_cy(r)
-        y2 = row_cy(r + 1)
-        x = PASS_XE + 10 if r % 2 == 0 else PASS_XS - 10
-        lean = 7 if r % 2 == 0 else -7
+    for col, r_bottom, r_top in ladders:
+        x = cell_cx(col)
+        y1 = row_cy(r_bottom)
+        y2 = row_cy(r_top)
         parts.append(
-            f'<g opacity="0.9" stroke-linecap="round">'
-            f'<path d="M {x - 4} {y1} L {x - 4 + lean} {y2}" stroke="{LADDER_RAIL}" stroke-width="2"/>'
-            f'<path d="M {x + 4} {y1} L {x + 4 + lean} {y2}" stroke="{LADDER_RAIL}" stroke-width="2"/>'
-            f'<path d="M {x - 4 + lean * 0.33:.1f} {y1 + (y2 - y1) * 0.33:.1f} L {x + 4 + lean * 0.33:.1f} {y1 + (y2 - y1) * 0.33:.1f}" stroke="{LADDER_RUNG}" stroke-width="1.6"/>'
-            f'<path d="M {x - 4 + lean * 0.66:.1f} {y1 + (y2 - y1) * 0.66:.1f} L {x + 4 + lean * 0.66:.1f} {y1 + (y2 - y1) * 0.66:.1f}" stroke="{LADDER_RUNG}" stroke-width="1.6"/>'
-            f'</g>')
+            f'<g opacity="0.95" stroke-linecap="round">'
+            f'<path d="M {x - 5:.1f} {y1:.1f} L {x - 5:.1f} {y2:.1f}" stroke="{LADDER_RAIL}" stroke-width="2.4"/>'
+            f'<path d="M {x + 5:.1f} {y1:.1f} L {x + 5:.1f} {y2:.1f}" stroke="{LADDER_RAIL}" stroke-width="2.4"/>')
+        steps = int(abs(y1 - y2) // PITCH)
+        for i in range(1, steps + 1):
+            y = y1 + (y2 - y1) * i / (steps + 1)
+            parts.append(
+                f'<path d="M {x - 5:.1f} {y:.1f} L {x + 5:.1f} {y:.1f}" '
+                f'stroke="{LADDER_RUNG}" stroke-width="1.8"/>')
+        parts.append('</g>')
     return "\n".join(parts)
 
 
 # -------------------------------------------------------------------- svg
-def _burn_animate(level_color, empty_color, t_burn, duration):
-    """Fill animation: hold level colour, flash when eaten, fade to empty."""
+def _eat_animate(level_color, empty_color, t_eat, duration):
     marks = [
         (0.0, level_color),
-        (t_burn - 0.05, level_color),
-        (t_burn + 0.10, "#d3f8db"),
-        (t_burn + 0.45, "#39d353"),
-        (t_burn + 0.80, "#0e4429"),
-        (t_burn + 1.30, empty_color),
+        (t_eat - 0.04, level_color),
+        (t_eat + 0.08, "#d3f8db"),
+        (t_eat + 0.35, "#39d353"),
+        (t_eat + 0.85, empty_color),
         (duration, empty_color),
     ]
     fixed = []
@@ -484,7 +400,7 @@ def _burn_animate(level_color, empty_color, t_burn, duration):
         t = min(max(t, 0.0), duration)
         if t <= last_t:
             if v == level_color and fixed:
-                continue  # drop the pre-burn hold point if it collides
+                continue
             t = last_t + 0.002
             if t > duration:
                 continue
@@ -500,16 +416,22 @@ def _burn_animate(level_color, empty_color, t_burn, duration):
 
 
 def build_svg(weeks, pal, duration, total_len, path_d, flip_values,
-              flip_key_times, burns):
+              flip_key_times, eat_times):
     parts = []
     parts.append(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SVG_W} {SVG_H}" '
         f'width="{SVG_W}" height="{SVG_H}" role="img">')
     parts.append("<title>Contribution graph with a snakes-and-ladders snake</title>")
-    parts.append("<defs></defs>")
+    frame_w = WEEKS * PITCH + 6
+    frame_h = ROWS * PITCH + 6
+    parts.append(
+        f'<rect x="{GRID_X0 - 8}" y="{GRID_Y - 8}" width="{frame_w}" '
+        f'height="{frame_h}" rx="6" fill="none" stroke="{pal["label"]}" '
+        f'stroke-width="1" opacity="0.15"/>')
     months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     prev_month = None
+    last_label_x = -100
     for c, week in enumerate(weeks):
         first_date = next((d for d in week if d[0]), None)
         if not first_date:
@@ -518,6 +440,9 @@ def build_svg(weeks, pal, duration, total_len, path_d, flip_values,
         if m != prev_month:
             prev_month = m
             x = GRID_X0 + c * PITCH
+            if x - last_label_x < 30:
+                continue
+            last_label_x = x
             parts.append(
                 f'<text x="{x}" y="{MONTH_LABEL_Y}" font-size="9" '
                 f'fill="{pal["label"]}" font-family="Helvetica, Arial, '
@@ -533,9 +458,9 @@ def build_svg(weeks, pal, duration, total_len, path_d, flip_values,
                 plural = "s" if count != 1 else ""
                 title = f"<title>{dstr}: {count} contribution{plural}</title>"
             anim = ""
-            if count > 0 and (c, r) in burns:
-                anim = _burn_animate(color, pal["empty"], burns[(c, r)],
-                                     duration)
+            if count > 0 and (c, r) in eat_times:
+                anim = _eat_animate(color, pal["empty"], eat_times[(c, r)],
+                                    duration)
             parts.append(
                 f'<rect x="{x}" y="{y}" width="{CELL}" height="{CELL}" '
                 f'rx="2" fill="{color}">{title}{anim}</rect>')
@@ -558,17 +483,10 @@ def main():
     print(f"[snake] user={args.user} source={source} "
           f"contributions(last ~53 weeks)={total_contrib}")
 
-    pts, pass_ranges = build_route()
-    segs = catmull_segments(pts)
-    samples, total_len = sample_route(segs)
-    duration = min(max(total_len / SPEED, 12.0), 20.0)
-    path_d = "M " + f"{segs[0][0][0]:.1f} {segs[0][0][1]:.1f} " + " ".join(
-        f"C {s[1][0]:.1f} {s[1][1]:.1f}, {s[2][0]:.1f} {s[2][1]:.1f}, "
-        f"{s[3][0]:.1f} {s[3][1]:.1f}" for s in segs)
-    flip_values, flip_key_times = flip_timeline(segs, samples, total_len)
-    burns = burn_times(segs, samples, pass_ranges, duration, total_len)
+    path_d, total_len, duration, eat_times, flip_values, flip_key_times = \
+        build_precise_route()
     print(f"[snake] path={total_len:.0f}px duration={duration:.1f}s "
-          f"burning cells={len(burns)}")
+          f"cells={len(eat_times)}")
 
     os.makedirs(args.outdir, exist_ok=True)
     outputs = {
@@ -577,7 +495,7 @@ def main():
     }
     for name, pal in outputs.items():
         svg = build_svg(weeks, pal, duration, total_len, path_d,
-                        flip_values, flip_key_times, burns)
+                        flip_values, flip_key_times, eat_times)
         path = os.path.join(args.outdir, name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(svg)
